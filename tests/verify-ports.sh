@@ -131,9 +131,17 @@ if grep -qF '127.0.0.1:${ptrport}' "$SH"; then PTRVAR=1; else PTRVAR=0; fi
 check "dns_config uses \$ptrport"       "$PTRVAR" "1"
 check "yaml port uses \$dnsport"        "$(grep -cF 'sub(/[0-9]+/, dp)' "$SH")" "1"
 
-echo "== 5. conffiles + config_path recovery =="
+echo "== 5. config preservation + config_path recovery =="
 IPKSH="$SCRIPT_DIR/../scripts/build-ipk.sh"
-check "build-ipk.sh declares conffiles"  "$(grep -cF 'control/conffiles' "$IPKSH")" "1"
+DEF="$SCRIPT_DIR/../root/etc/config/adguardhome.default"
+UCID="$SCRIPT_DIR/../root/etc/uci-defaults/99-adguardhome"
+SHIPPED="$SCRIPT_DIR/../root/etc/config/adguardhome"
+check "package ships no live UCI file"  "$(test ! -f "$SHIPPED" && echo 0 || echo 1)" "0"
+check "default template dns_port=5335"  "$(grep -cF "option dns_port '5335'" "$DEF")" "1"
+check "uci-defaults guarded creation"  "$(grep -cF 'adguardhome.default' "$UCID")" "1"
+if grep -qF 'control/postinst' "$IPKSH"; then PI_OK=1; else PI_OK=0; fi
+check "build-ipk creates postinst"     "$PI_OK" "1"
+check "postinst never overwrites"      "$(grep -cF '[ -f /etc/config/adguardhome ] ||' "$IPKSH")" "1"
 mkdir -p "$WORK/fakeconf/conf"
 docker() {
     if [ "$1" = "inspect" ]; then echo "$WORK/fakeconf/conf"; else return 0; fi

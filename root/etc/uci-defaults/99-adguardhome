@@ -1,0 +1,6 @@
+#!/bin/sh
+# Firmware first-boot path: create the default UCI config ONLY if missing.
+# The ipk's postinst does the same for opkg installs/upgrades.
+# Never overwrite an existing config (config path, admin password, DNS port).
+[ -f /etc/config/adguardhome ] || cp /etc/config/adguardhome.default /etc/config/adguardhome
+exit 0

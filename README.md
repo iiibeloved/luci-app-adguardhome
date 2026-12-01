@@ -79,7 +79,7 @@ PTR     → 127.0.0.1:<PTR 上游端口>（默认跟随 dnsmasq 的 53）
 
 旧版本 `prepare_dns()` 会把 dnsmasq 挪到 5353 却**不下发 DHCP DNS**，客户端会「能 ping 通 IP、打不开网页」。安装 v1.0.2 的 IPK 后**必须点一次「升级/应用」**：脚本会删除 `dhcp.@dnsmasq[0].port`（恢复 53）、清掉旧的 option 6 硬编码、重建上游，并把 AGH 端口同步到 5335。之后客户端重新获取一次 DHCP 租约即可。
 
-v1.0.2 的 IPK 在 control 里声明了 `conffiles`，升级时会保留你的 `/etc/config/adguardhome`（配置目录、管理密码、自定义端口不会被覆盖）。若设备曾被 v1.0.0/1.0.1 覆盖过 `config_path`，脚本会从容器挂载自动推断并写回 UCI，无需手工重填。
+v1.0.2 的 IPK **不再携带活的 `/etc/config/adguardhome`**：包内只有 `.default` 模板，`postinst`（opkg 安装）与 `uci-defaults`（固件首次开机）只在配置不存在时创建，因此升级不会覆盖配置目录、管理密码或自定义端口。（实测 `conffiles` 声明在 iStoreOS opkg 的强制重装下仍会被覆盖，故改用此方案。）若设备曾被 v1.0.0/1.0.1 覆盖过 `config_path`，脚本会从容器挂载自动推断并写回 UCI，无需手工重填。
 
 ## 依赖
 
@@ -116,7 +116,8 @@ VERSION=1.0.2 sh scripts/build-ipk.sh
 ## 目录结构
 
 ```
-root/etc/config/adguardhome                     UCI 默认配置
+root/etc/config/adguardhome.default           UCI 默认模板（安装时仅在配置不存在时创建）
+root/etc/uci-defaults/99-adguardhome          固件首次开机创建默认配置
 root/usr/libexec/istorec/adguardhome.sh          安装/升级/状态/端口/刷新脚本
 root/usr/lib/lua/luci/controller/adguardhome.lua 菜单与 RPC
 root/usr/lib/lua/luci/model/cbi/adguardhome/config.lua  CBI 配置页

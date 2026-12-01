@@ -16,6 +16,7 @@ cp -a "$ROOT_DIR/root/." "$WORK/data/"
 
 chmod -R a+rX "$WORK/data"
 chmod 755 "$WORK/data/usr/libexec/istorec/adguardhome.sh"
+chmod 755 "$WORK/data/etc/uci-defaults/99-adguardhome"
 
 SIZE=$(du -sk "$WORK/data" | awk '{print $1}')
 cat > "$WORK/control/control" <<CTRL
@@ -31,10 +32,16 @@ Installed-Size: $SIZE
 Description: LuCI AdGuard Home manager (install-on-page Docker deploy)
 CTRL
 
-# Declare the UCI config as a conffile. Without this, opkg overwrites
-# /etc/config/adguardhome on upgrade, silently dropping the user's config
-# path, admin password and custom DNS port.
-printf '/etc/config/adguardhome\n' > "$WORK/control/conffiles"
+# The package does NOT ship /etc/config/adguardhome (only .default).
+# postinst creates it once, and leaves any existing user config untouched.
+# conffiles proved unreliable on iStoreOS opkg: --force-reinstall still
+# overwrote the file even when it was declared as a conffile.
+cat > "$WORK/control/postinst" <<'PINST'
+#!/bin/sh
+[ -f /etc/config/adguardhome ] || cp /etc/config/adguardhome.default /etc/config/adguardhome
+exit 0
+PINST
+chmod 755 "$WORK/control/postinst"
 
 echo "2.0" > "$WORK/debian-binary"
 

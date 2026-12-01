@@ -10,8 +10,8 @@
 - **新增** `ptr_upstream_port` 选项：留空/`auto` 自动跟随 dnsmasq 端口（默认 53，PTR 反查正确）；`dns` 强制跟随 `dns_port`；也可填具体端口。
 - **新增** `reconfigure` 时同样刷新 dnsmasq 上游；状态卡片显示当前 DNS 链路端口；脚本新增 `dnsport` 动作。
 - **文档**：README 补充 DNS 架构、端口同步表、旧版升级步骤与验收清单。
-- **修复（升级丢配置，实机安装测试发现）**：IPK 的 control 新增 `conffiles` 声明 `/etc/config/adguardhome`。此前 opkg 从 v1.0.0/1.0.1 升级会直接覆盖该文件，导致 `config_path` 被清空、自定义管理密码被重置成默认值，页面点「安装」会报 `config path is empty`。同时脚本在 `config_path` 为空时从容器挂载自动推断并写回 UCI，兼容已被旧包覆盖过的设备。
-- 自检新增 conffiles 声明与 config_path 恢复检查。
+- **修复（升级丢配置，实机安装测试发现）**：实测 opkg 升级 / `--force-reinstall` 会覆盖 `/etc/config/adguardhome`，即便声明了 `conffiles` 也同样被覆盖，导致 `config_path` 清空、自定义管理密码被重置，页面点「安装」报 `config path is empty`。现改为：包内只提供 `/etc/config/adguardhome.default` 模板、不再携带活配置；`postinst`（opkg 安装）与 `uci-defaults`（固件首次开机）仅在配置不存在时创建，永不覆盖用户设置。脚本另在 `config_path` 为空时从容器挂载自动推断并写回 UCI，兼容已被旧包覆盖过的设备。
+- 自检新增「包内无活 UCI 文件 / postinst 幂等 / uci-defaults / config_path 恢复」检查。
 - 旧的 `dist/luci-app-adguardhome_1.0.0-1_all.ipk` 已移除，请一律使用 v1.0.2 及以上 Release 产物。
 
 ## v1.0.1
