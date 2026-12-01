@@ -131,6 +131,16 @@ if grep -qF '127.0.0.1:${ptrport}' "$SH"; then PTRVAR=1; else PTRVAR=0; fi
 check "dns_config uses \$ptrport"       "$PTRVAR" "1"
 check "yaml port uses \$dnsport"        "$(grep -cF 'sub(/[0-9]+/, dp)' "$SH")" "1"
 
+echo "== 5. conffiles + config_path recovery =="
+IPKSH="$SCRIPT_DIR/../scripts/build-ipk.sh"
+check "build-ipk.sh declares conffiles"  "$(grep -cF 'control/conffiles' "$IPKSH")" "1"
+mkdir -p "$WORK/fakeconf/conf"
+docker() {
+    if [ "$1" = "inspect" ]; then echo "$WORK/fakeconf/conf"; else return 0; fi
+}
+check "config_path recovered from mount" "$(resolve_config_path)" "$WORK/fakeconf"
+check "recovery written back to UCI"     "$(grep -cF "config_path=$WORK/fakeconf" "$UCI_LOG")" "1"
+
 rm -rf "$WORK" 2>/dev/null || true
 if [ "$FAIL" -eq 0 ]; then
     echo "ALL CHECKS PASSED"

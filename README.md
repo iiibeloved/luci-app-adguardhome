@@ -79,6 +79,8 @@ PTR     → 127.0.0.1:<PTR 上游端口>（默认跟随 dnsmasq 的 53）
 
 旧版本 `prepare_dns()` 会把 dnsmasq 挪到 5353 却**不下发 DHCP DNS**，客户端会「能 ping 通 IP、打不开网页」。安装 v1.0.2 的 IPK 后**必须点一次「升级/应用」**：脚本会删除 `dhcp.@dnsmasq[0].port`（恢复 53）、清掉旧的 option 6 硬编码、重建上游，并把 AGH 端口同步到 5335。之后客户端重新获取一次 DHCP 租约即可。
 
+v1.0.2 的 IPK 在 control 里声明了 `conffiles`，升级时会保留你的 `/etc/config/adguardhome`（配置目录、管理密码、自定义端口不会被覆盖）。若设备曾被 v1.0.0/1.0.1 覆盖过 `config_path`，脚本会从容器挂载自动推断并写回 UCI，无需手工重填。
+
 ## 依赖
 
 `luci-base`、`luci-lib-taskd`（含 `taskd`）、`docker`、`lsblk`——与 iStoreOS 自带 Home Assistant 插件一致。

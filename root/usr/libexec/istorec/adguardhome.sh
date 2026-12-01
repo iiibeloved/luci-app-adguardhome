@@ -83,6 +83,26 @@ get_ptr_port() {
     echo "$p"
 }
 
+# An upgrade from v1.0.0/v1.0.1 may have lost config_path because those ipks
+# did not declare conffiles. Recover it from the container's bind mount and
+# write it back, so the page works without asking the user to re-enter it.
+resolve_config_path() {
+    local c
+    c=$(uci_get config_path)
+    if [ -z "$c" ] && command -v docker >/dev/null 2>&1; then
+        c=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/opt/adguardhome/conf"}}{{.Source}}{{end}}{{end}}' "$CONTAINER" 2>/dev/null)
+        c=${c%/conf}
+        if [ -n "$c" ] && [ -d "$c/conf" ]; then
+            uci set "${UCI_CFG}.@${UCI_CFG}[0].config_path=$c"
+            uci commit "$UCI_CFG"
+            log_err "recovered config_path from container mount: $c"
+        else
+            c=""
+        fi
+    fi
+    echo "$c"
+}
+
 pull_image() {
     local image="$1"
     log "docker pull ${image}"
@@ -247,7 +267,7 @@ configure_agh() {
 
 do_install() {
     local image=$(uci_get image_name); image=${image:-adguard/adguardhome:latest}
-    local config=$(uci_get config_path)
+    local config=$(resolve_config_path)
     local webport=$(uci_get web_port); webport=${webport:-3000}
     local dnsport=$(get_dns_port)
     local user=$(uci_get admin_user); user=${user:-admin}
@@ -277,7 +297,7 @@ do_install() {
 do_install_from_existing() {
     # Re-apply the current configuration without rebuilding the container.
     # Port changes must also refresh dnsmasq's upstream, hence prepare_dns here.
-    local config=$(uci_get config_path)
+    local config=$(resolve_config_path)
     local webport=$(uci_get web_port); webport=${webport:-3000}
     local dnsport=$(get_dns_port)
     local user=$(uci_get admin_user); user=${user:-admin}

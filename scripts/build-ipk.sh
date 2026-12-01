@@ -31,6 +31,11 @@ Installed-Size: $SIZE
 Description: LuCI AdGuard Home manager (install-on-page Docker deploy)
 CTRL
 
+# Declare the UCI config as a conffile. Without this, opkg overwrites
+# /etc/config/adguardhome on upgrade, silently dropping the user's config
+# path, admin password and custom DNS port.
+printf '/etc/config/adguardhome\n' > "$WORK/control/conffiles"
+
 echo "2.0" > "$WORK/debian-binary"
 
 ( cd "$WORK/data" && tar --format=gnu --owner=0 --group=0 --numeric-owner --sort=name -cf - . | gzip -n - > "$WORK/data.tar.gz" )
