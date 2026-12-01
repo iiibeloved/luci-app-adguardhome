@@ -1,0 +1,8 @@
+config adguardhome
+	option image_name 'adguard/adguardhome:latest'
+	option config_path ''
+	option web_port '3000'
+	option dns_port '53'
+	option admin_user 'admin'
+	option admin_pass 'Adg20261201'
+	option update_interval '24'
