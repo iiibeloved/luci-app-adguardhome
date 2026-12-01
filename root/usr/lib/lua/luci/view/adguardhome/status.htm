@@ -1,0 +1,120 @@
+<%
+local util       = require "luci.util"
+local dispatcher = require "luci.dispatcher"
+local status_url  = dispatcher.build_url("admin", "services", "adguardhome", "rpc", "status")
+local refresh_url = dispatcher.build_url("admin", "services", "adguardhome", "rpc", "refresh")
+local container_status = util.trim(util.exec("/usr/libexec/istorec/adguardhome.sh status 2>/dev/null"))
+local container_install = (string.len(container_status) > 0)
+local container_running = container_status == "running"
+local web_port = util.trim(util.exec("/usr/libexec/istorec/adguardhome.sh port 2>/dev/null"))
+if web_port == "" then web_port = "3000" end
+-%>
+<style>
+.agh-wrap { margin: 4px 0 2px; }
+.agh-hero { display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
+.agh-badge { display:inline-flex; align-items:center; gap:8px; padding:8px 16px; border-radius:999px;
+  font-size:14px; font-weight:600; border:1px solid var(--border); background:var(--th-bg); }
+.agh-badge .dot { width:9px; height:9px; border-radius:50%; display:inline-block; }
+.agh-badge.ok  { color:var(--success-color, #2e7d32); }
+.agh-badge.ok .dot  { background:var(--success-color, #2e7d32); box-shadow:0 0 0 3px rgba(46,125,50,.15); }
+.agh-badge.bad { color:var(--error-color, #c62828); }
+.agh-badge.bad .dot { background:var(--error-color, #c62828); box-shadow:0 0 0 3px rgba(198,40,40,.15); }
+.agh-actions { display:flex; gap:10px; flex-wrap:wrap; margin-top:14px; }
+.agh-grid { width:100%; border-collapse:collapse; margin-top:16px; }
+.agh-grid td { padding:7px 10px; border-bottom:1px solid var(--border); font-size:13px; vertical-align:top; }
+.agh-grid td.k { color:var(--muted-foreground); width:34%; white-space:nowrap; }
+.agh-grid td.v { font-weight:500; word-break:break-all; }
+.agh-num { font-variant-numeric:tabular-nums; font-weight:600; }
+.agh-msg { min-height:18px; margin-top:12px; font-size:13px; }
+.agh-hint { color:var(--muted-foreground); font-size:12px; margin-top:8px; }
+</style>
+
+<div class="agh-wrap" id="agh-wrap">
+  <div class="agh-hero">
+    <% if container_running then %>
+      <span class="agh-badge ok"><span class="dot"></span><%:运行中%></span>
+    <% elseif container_install then %>
+      <span class="agh-badge bad"><span class="dot"></span><%:已安装但未运行%></span>
+    <% else %>
+      <span class="agh-badge bad"><span class="dot"></span><%:未安装%></span>
+    <% end %>
+  </div>
+
+  <div class="agh-actions">
+    <% if container_running then %>
+      <input type="button" class="btn cbi-button cbi-button-apply"
+             value="<%:打开 AdGuard Home 管理页面%>"
+             onclick="window.open('http://'+location.hostname+':<%=web_port%>/','_blank')" />
+      <input type="button" class="btn cbi-button cbi-button-action"
+             id="agh-refresh-btn" value="<%:立即更新黑白名单源%>" onclick="aghRefresh()" />
+    <% elseif not container_install then %>
+      <span class="agh-hint"><%:请在下方「安装配置」中选择配置目录，然后点击「安装」开始部署。%></span>
+    <% end %>
+  </div>
+
+  <div id="agh-msg" class="agh-msg"></div>
+
+  <% if container_install then %>
+  <table class="agh-grid">
+    <tr><td class="k"><%:版本%></td><td class="v" id="agh-version">-</td></tr>
+    <tr><td class="k"><%:镜像%></td><td class="v" id="agh-image">-</td></tr>
+    <tr><td class="k"><%:黑名单规则%></td><td class="v"><span class="agh-num" id="agh-black">-</span></td></tr>
+    <tr><td class="k"><%:白名单规则%></td><td class="v"><span class="agh-num" id="agh-white">-</span></td></tr>
+    <tr><td class="k"><%:自动更新间隔%></td><td class="v" id="agh-interval">-</td></tr>
+  </table>
+  <% end %>
+</div>
+
+<script>
+var aghStatusUrl = '<%=status_url%>';
+var aghRefreshUrl = '<%=refresh_url%>';
+
+function aghEsc(s) {
+  if (s === null || s === undefined) return '-';
+  return String(s).replace(/[&<>"']/g, function (c) {
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+  });
+}
+
+function aghSet(id, val) {
+  var el = document.getElementById(id);
+  if (el) el.textContent = aghEsc(val);
+}
+
+function aghLoad() {
+  if (!document.getElementById('agh-version')) return;
+  fetch(aghStatusUrl, {credentials:'same-origin'}).then(function(r){ return r.json(); })
+    .then(function(d){
+      if (!d.ok) return;
+      var v = (d.version || '').split('\n')[0];
+      aghSet('agh-version', v);
+      aghSet('agh-image', d.image);
+      aghSet('agh-black', d.black_rules);
+      aghSet('agh-white', d.white_rules);
+      aghSet('agh-interval', d.update_interval_hours + ' <%:小时%>');
+    }).catch(function(){});
+}
+
+function aghRefresh() {
+  var btn = document.getElementById('agh-refresh-btn');
+  var msg = document.getElementById('agh-msg');
+  btn.disabled = true;
+  msg.textContent = '<%:正在更新订阅源，约需 20-40 秒，请稍候...%>';
+  fetch(aghRefreshUrl, {credentials:'same-origin'}).then(function(r){ return r.json(); })
+    .then(function(d){
+      btn.disabled = false;
+      if (d.ok) {
+        msg.innerHTML = '<span style="color:var(--success-color,#2e7d32)">' + aghEsc(d.msg) + '</span>' +
+          ' · <%:黑名单%> ' + d.black_rules + ' / <%:白名单%> ' + d.white_rules + ' · ' + aghEsc(d.time);
+        aghLoad();
+      } else {
+        msg.innerHTML = '<span style="color:var(--error-color,#c62828)">' + aghEsc(d.msg) + '</span>';
+      }
+    }).catch(function(){
+      btn.disabled = false;
+      msg.innerHTML = '<span style="color:var(--error-color,#c62828)"><%:更新请求失败，请重试%></span>';
+    });
+}
+
+window.addEventListener('load', aghLoad);
+</script>
