@@ -5,9 +5,9 @@ module("luci.controller.adguardhome", package.seeall)
 
 function index()
     -- Main entry: alias to the config page (same pattern as Home Assistant)
-    entry({"admin", "services", "adguardhome"},
-          alias("admin", "services", "adguardhome", "config"),
-          _("AdGuard Home"), 45).dependent = true
+    -- Keep the top-level entry on ONE line: luci-app-menusort <= 1.0.8 scans
+    -- controller entries line-by-line for the _("title") and the order number.
+    entry({"admin", "services", "adguardhome"}, alias("admin", "services", "adguardhome", "config"), _("AdGuard Home"), 45).dependent = true
 
     -- Config page: taskd.docker_map supplies Install/Upgrade/Start/Stop/Remove buttons
     entry({"admin", "services", "adguardhome", "config"},
