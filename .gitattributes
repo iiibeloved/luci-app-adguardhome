@@ -1,0 +1,6 @@
+# Force LF for scripts and source so they run correctly on OpenWrt
+* text=auto eol=lf
+*.sh text eol=lf
+*.lua text eol=lf
+*.htm text eol=lf
+Makefile text eol=lf
