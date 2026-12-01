@@ -65,6 +65,7 @@ jobs:
             echo "- DNS：dnsmasq 保持 53 并自动下发网关地址，AdGuard Home 默认监听 5335（可自定义），公共 DNS 兜底；停用 AGH 不会断网"
             echo "- 自定义 DNS 监听端口每次都会同步到 AdGuardHome.yaml 与 /control/dns_config；禁止使用 53 / 5353"
             echo "- 页面「DNS 监听端口」下方直接提示：默认 5335，禁止 53 与 5353，避免冲突"
+            echo "- 页面可随时修改管理账号 / 管理密码，点「升级/应用」即同步生效并可用新密码登录 :3000（至少 8 字符）"
             echo "- 升级不会覆盖 /etc/config/adguardhome（preinst 备份 + postinst 还原，已实机验证）"
             echo "- 从 v1.0.0 / v1.0.1 升级后，请务必在页面点一次「升级/应用」重建 DNS 配置"
             echo ""

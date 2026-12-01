@@ -89,7 +89,13 @@ o.rmempty = false
 o.password = true
 o.datatype = "string"
 o.default = "Adg20261201"
-o.description = translate("首次安装时写入 AdGuard Home；升级不会重置已设置的密码。")
+o.description = translate("首次安装时写入 AdGuard Home；之后可随时在此更改，点「升级/应用」即同步生效，新密码用于登录 :3000 管理页（至少 8 个字符）。")
+o.validate = function(self, value, section)
+    if not value or #value < 8 then
+        return nil, translate("管理密码至少 8 个字符（AdGuard Home 要求）")
+    end
+    return value
+end
 
 o = s:option(Value, "update_interval", translate("订阅源自动更新间隔"))
 o.rmempty = false

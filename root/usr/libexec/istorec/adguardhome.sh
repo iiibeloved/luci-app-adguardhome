@@ -178,6 +178,81 @@ sync_yaml() {
     log "yaml synced: dns.port=${dnsport}, local_ptr_upstreams=127.0.0.1:${ptrport}"
 }
 
+# ---- admin credentials -----------------------------------------------------
+# AdGuard Home has NO password-change API: PUT /control/profile/update only
+# accepts name/language/theme and silently ignores a "password" field (tested
+# against AGH v1.0.0). The password is stored as a bcrypt hash in YAML, and
+# neither busybox nor openssl on OpenWrt can generate one. The only supported
+# way is AGH's own first-run wizard, which becomes available again when the
+# "users:" block is removed from AdGuardHome.yaml (that is also the procedure
+# documented on AGH's forgot_password page).
+CRED_FILE=""
+CRED_USER=""
+CRED_PASS=""
+
+json_escape() {
+    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
+# 0 when the AGH API accepts these credentials. Short retry loop so a slow
+# web service is not mistaken for a password mismatch.
+auth_ok() {
+    local webport="$1" user="$2" pass="$3" i=0 code
+    while [ $i -lt 3 ]; do
+        code=$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' \
+            -u "${user}:${pass}" "http://127.0.0.1:${webport}/control/status" 2>/dev/null)
+        [ "$code" = "200" ] && return 0
+        i=$((i+1))
+        sleep 2
+    done
+    return 1
+}
+
+# Remember the credentials AGH currently accepts so a failed password change
+# can be rolled back instead of locking the plugin out of the API.
+cred_load() {
+    CRED_USER=""; CRED_PASS=""
+    [ -n "$CRED_FILE" ] && [ -f "$CRED_FILE" ] || return 1
+    CRED_USER=$(sed -n 's/^admin_user=//p' "$CRED_FILE" | head -1)
+    CRED_PASS=$(sed -n 's/^admin_pass=//p' "$CRED_FILE" | head -1)
+    [ -n "$CRED_PASS" ]
+}
+cred_save() {
+    [ -n "$CRED_FILE" ] || return 0
+    ( umask 077; printf 'admin_user=%s\nadmin_pass=%s\n' "$1" "$2" > "$CRED_FILE" )
+    chmod 600 "$CRED_FILE" 2>/dev/null
+}
+
+# AGH v1.0.0 decides "first run" by whether AdGuardHome.yaml EXISTS at all
+# (detectFirstRun). To let the wizard hash a new password we temporarily move
+# the real config aside, then merge the freshly generated users: block back
+# into the original YAML so filters/subscriptions/ports are left untouched.
+extract_users() {
+    awk '/^users:/{f=1} f&&/^[a-z_]+:/&&!/^users:/{exit} f' "$1"
+}
+merge_users() {
+    local f="$1" block="$2"
+    awk -v nu="$block" '
+      /^users:/ { skip=1; print nu; next }
+      skip && /^[a-z_]+:/ { skip=0 }
+      skip { next }
+      { print }
+    ' "$f" > "${f}.agh.tmp" && mv "${f}.agh.tmp" "$f"
+}
+
+# Prints the HTTP status of the first-run wizard call.
+apply_credentials() {
+    local webport="$1" user="$2" pass="$3" dnsport="$4"
+    local ju jp
+    ju=$(json_escape "$user")
+    jp=$(json_escape "$pass")
+    curl -s --max-time 20 -o /tmp/agh-configure.out -w '%{http_code}' \
+        -X POST "http://127.0.0.1:${webport}/control/install/configure" \
+        -H "Content-Type: application/json" \
+        -d "{\"web\":{\"ip\":\"0.0.0.0\",\"port\":${webport}},\"dns\":{\"ip\":\"0.0.0.0\",\"port\":${dnsport}},\"language\":\"zh-cn\",\"username\":\"${ju}\",\"password\":\"${jp}\"}" \
+        2>/dev/null
+}
+
 # Post-init configuration via the AdGuard Home API (Basic Auth).
 # Idempotent: skips subscriptions whose URL is already present.
 configure_agh() {
@@ -185,8 +260,9 @@ configure_agh() {
     dnsport=${dnsport:-$DEFAULT_DNS_PORT}
     local ptrport=$(get_ptr_port "$dnsport")
     local api="http://127.0.0.1:${webport}/control"
-    local auth="-u ${user}:${pass}"
     local cfgyaml="${conf}/conf/AdGuardHome.yaml"
+    local auth_user="$user" auth_pass="$pass"
+    CRED_FILE="${conf}/conf/.agh-credentials"
 
     wait_web() {
         local i=0
@@ -199,20 +275,74 @@ configure_agh() {
 
     wait_web || log "warn: web service not ready, continuing"
 
-    # First-run wizard - only when the YAML does not exist yet
-    if [ ! -f "$cfgyaml" ]; then
-        log "first-run: initializing AdGuard Home on dns port ${dnsport}"
-        curl -s --max-time 10 -X POST "${api}/install/configure" \
-            -H "Content-Type: application/json" \
-            -d "{\"web\":{\"ip\":\"0.0.0.0\",\"port\":${webport}},\"dns\":{\"ip\":\"0.0.0.0\",\"port\":${dnsport}},\"language\":\"zh-cn\",\"username\":\"${user}\",\"password\":\"${pass}\"}" \
-            >/dev/null 2>&1
-        sleep 3
+    # Credentials are re-applied whenever they differ from the ones last
+    # written, so changing 管理账号 / 管理密码 and clicking 升级/应用 works.
+    # The state file is checked first: AGH rate-limits failed logins per IP for
+    # 15 minutes, so an API probe alone could be a false negative.
+    local firstrun=0 need_creds=0
+    [ -f "$cfgyaml" ] || firstrun=1
+    if [ "$firstrun" = "1" ]; then
+        need_creds=1
+    elif cred_load && [ "$CRED_USER" = "$user" ] && [ "$CRED_PASS" = "$pass" ]; then
+        log "admin credentials unchanged (state file)"
+    elif auth_ok "$webport" "$user" "$pass"; then
+        log "admin credentials already valid"
+        cred_save "$user" "$pass"
     else
-        log "existing config detected, re-applying dns_port=${dnsport} to YAML"
+        need_creds=1
+        log "admin credentials changed -> re-applying via first-run wizard"
+    fi
+
+    # AGH rejects passwords shorter than 8 characters (HTTP 422). Fail early
+    # instead of ending up with UCI and AGH disagreeing.
+    if [ "$need_creds" = "1" ] && [ ${#pass} -lt 8 ]; then
+        log "ERROR: admin password must be at least 8 characters; keeping current credentials"
+        need_creds=0
+        if cred_load; then
+            auth_user="$CRED_USER"; auth_pass="$CRED_PASS"
+        fi
+    fi
+
+    local cred_code="" cred_bak="" cred_fresh=""
+    if [ "$need_creds" = "1" ]; then
+        cred_bak="${cfgyaml}.agh-precred.bak"
+        cred_fresh="${cfgyaml}.agh-firstrun"
+        if [ "$firstrun" = "0" ]; then
+            # Stop, hide the real config (AGH then registers the install
+            # handlers), let the wizard write a fresh YAML containing the
+            # bcrypt hash of the new password.
+            docker stop "$CONTAINER" >/dev/null 2>&1
+            cp "$cfgyaml" "$cred_bak" 2>/dev/null
+            mv "$cfgyaml" "$cred_fresh" 2>/dev/null
+            docker start "$CONTAINER" >/dev/null 2>&1
+            wait_web || log "warn: web service did not come back after restart"
+        fi
+        log "first-run wizard: setting admin user '${user}' on dns port ${dnsport}"
+        cred_code=$(apply_credentials "$webport" "$user" "$pass" "$dnsport")
+        log "first-run wizard HTTP ${cred_code}"
+        if [ "$firstrun" = "0" ] && [ "$cred_code" = "200" ]; then
+            docker stop "$CONTAINER" >/dev/null 2>&1
+            local new_users
+            new_users=$(extract_users "$cfgyaml")
+            if [ -n "$new_users" ] && [ -f "$cred_bak" ]; then
+                cp "$cred_bak" "$cfgyaml"
+                merge_users "$cfgyaml" "$new_users"
+                log "new users block merged into the original YAML"
+            else
+                log "warn: wizard did not produce a users block; restoring original config"
+                cp "$cred_bak" "$cfgyaml"
+                cred_code="merge-failed"
+            fi
+            rm -f "$cred_fresh"
+            docker start "$CONTAINER" >/dev/null 2>&1
+            wait_web || log "warn: web service did not come back after restart"
+        fi
+        sleep 2
     fi
 
     # Stop -> patch YAML -> start. This guarantees the new dns.port is what
-    # AGH loads into memory, so later /control/dns_config writes cannot undo it.
+    # AGH loads into memory, and also clears AGH's in-memory login rate limiter
+    # so the credential check below cannot be a false negative.
     if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$CONTAINER"; then
         docker stop "$CONTAINER" >/dev/null 2>&1
         sleep 1
@@ -223,6 +353,33 @@ configure_agh() {
         log "warn: container missing, patching YAML only"
         sync_yaml "$cfgyaml" "$dnsport" "$ptrport" "$interval"
     fi
+
+    if [ "$need_creds" = "1" ]; then
+        if [ "$cred_code" = "200" ] && auth_ok "$webport" "$user" "$pass"; then
+            log "admin credentials applied; new password is active on :${webport}"
+            cred_save "$user" "$pass"
+        else
+            log "ERROR: could not apply new admin credentials (HTTP ${cred_code}); rolling back"
+            if [ -f "$cred_bak" ]; then
+                docker stop "$CONTAINER" >/dev/null 2>&1
+                cp "$cred_bak" "$cfgyaml"
+                docker start "$CONTAINER" >/dev/null 2>&1
+                wait_web || true
+            fi
+            rm -f "$cred_fresh"
+            if cred_load; then
+                uci set "${UCI_CFG}.@${UCI_CFG}[0].admin_user=$CRED_USER"
+                uci set "${UCI_CFG}.@${UCI_CFG}[0].admin_pass=$CRED_PASS"
+                uci commit "$UCI_CFG"
+                auth_user="$CRED_USER"; auth_pass="$CRED_PASS"
+            fi
+        fi
+        rm -f "$cred_bak" /tmp/agh-configure.out
+    else
+        cred_save "$user" "$pass"
+    fi
+
+    local auth="-u ${auth_user}:${auth_pass}"
 
     # --- Upstream DNS: domestic DoH (anti-pollution) + fallback + local PTR ---
     # local_ptr_upstreams is rebuilt on EVERY run from the same UCI value.

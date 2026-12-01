@@ -165,6 +165,37 @@ check "build-ipk.sh default 1.0.3"        "$(grep -cF 'VER="${VERSION:-1.0.3}"' 
 check "workflow dispatch default 1.0.3"   "$(grep -cF 'default: "1.0.3"' "$WF")" "1"
 check "workflow uploads only built ipk"   "$(grep -cF 'path: dist/luci-app-adguardhome_${{ steps.ver.outputs.version }}-1_all.ipk*' "$WF")" "1"
 
+echo "== 7. admin password can be changed on 升级/应用 =="
+check "auth_ok credential probe"        "$(grep -cF 'auth_ok()' "$SH")" "1"
+check "extract_users helper"            "$(grep -cF 'extract_users()' "$SH")" "1"
+check "merge_users helper"              "$(grep -cF 'merge_users()' "$SH")" "1"
+check "apply_credentials wizard call"   "$(grep -cF 'apply_credentials()' "$SH")" "1"
+check "hide yaml to trigger first run"  "$(grep -cF 'mv "$cfgyaml" "$cred_fresh"' "$SH")" "1"
+check "new hash merged into old yaml"   "$(grep -cF 'merge_users "$cfgyaml" "$new_users"' "$SH")" "1"
+check "wizard called on every change"   "$(grep -cF 'cred_code=$(apply_credentials "$webport"' "$SH")" "1"
+check "state file is primary signal"    "$(grep -cF 'elif cred_load && [ "$CRED_USER" = "$user" ]' "$SH")" "1"
+check "state file saved on success"     "$(grep -cF 'cred_save "$user" "$pass"' "$SH")" "3"
+check "failure rolls back UCI"          "$(grep -cF 'admin_user=$CRED_USER' "$SH")" "1"
+check "min 8 chars enforced in script"  "$(grep -cF '${#pass} -lt 8' "$SH")" "1"
+check "verify after restart clears RL"  "$(grep -cF 'clears AGH'"'"'s in-memory login rate limiter' "$SH")" "1"
+check "UI hint says changes take effect" "$(grep -cF '之后可随时在此更改' "$CFG")" "1"
+check "UI validates >= 8 chars"        "$(grep -cF '管理密码至少 8 个字符' "$CFG")" "1"
+
+MERGE="$WORK/merge.yaml"
+cat > "$MERGE" <<'MERGE_EOF'
+users:
+  - name: admin
+    password: OLDHASH
+dns:
+  port: 5335
+filters:
+  - enabled: true
+MERGE_EOF
+merge_users "$MERGE" "$(printf 'users:\n  - name: admin\n    password: NEWHASH')"
+check "merge replaces password hash"   "$(grep -cF 'NEWHASH' "$MERGE")" "1"
+check "merge drops old hash"           "$(grep -cF 'OLDHASH' "$MERGE")" "0"
+check "merge keeps dns/filters"        "$(grep -cE '^  port: 5335$|^filters:' "$MERGE")" "2"
+
 rm -rf "$WORK" 2>/dev/null || true
 if [ "$FAIL" -eq 0 ]; then
     echo "ALL CHECKS PASSED"

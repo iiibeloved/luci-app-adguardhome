@@ -2,6 +2,7 @@
 
 ## v1.0.3
 
+- **管理密码可随时修改**：v1.0.2 只在首次安装时把账号密码写入 AGH，之后在页面改密码点「升级/应用」不会生效，还会让后续 API 调用全部 401。AdGuard Home v1.0.0 没有改密码接口（`PUT /control/profile/update` 实测会忽略 `password` 字段），密码是 bcrypt 哈希且路由器无 bcrypt 工具，因此改为 AGH 官方的密码重置流程：先用 `/control/status` 探测当前凭据，若与 UCI 不一致则停容器、删除 yaml 的 `users:` 段、重启后调用首次安装向导 `/control/install/configure` 重新写入账号密码（由 AGH 自己生成 bcrypt 哈希），再用新凭据完成后续配置。成功写入 `<config>/conf/.agh-credentials`（600）作为回滚凭据；失败或密码少于 8 字符会回滚 yaml 与 UCI，不会把插件锁在 API 之外。UI 增加 ≥8 字符校验，提示语改为「可随时更改，点升级/应用即生效」。实测：改密码 → 升级/应用 → 用新密码登录 :3000 成功、旧密码 401，过滤/订阅/DNS 端口全部保留。
 - **页面提示**：「DNS 监听端口」输入框下方新增与「管理密码」同款 `cbi-value-description` 提示：「默认 5335；请勿使用 53（dnsmasq 占用）和 5353（mDNS/avahi 保留）端口，以免冲突导致断网或过滤失效。」原先较长的架构说明移到「安装配置」小节说明，输入框下方只保留这条简明提示。
 - **修复（升级丢配置，实机 1.0.2 → 1.0.3 升级测试发现）**：opkg 升级会删除「旧包有、新包没有」的 `/etc/config/adguardhome`（日志 `Removing obsolete file`），随后 `postinst` 只重建了默认模板，导致 `config_path`、自定义管理密码与端口丢失。现新增 `preinst`：在 opkg 删除旧文件之前把活动配置备份到 `/tmp/adguardhome.uci.upgrade`；`postinst` 在文件缺失时优先还原备份，仅全新安装才写入 `.default` 模板。实测模拟旧包占用 UCI 的正常升级（1.0.3-1 → 1.0.3-2）与强制降级，`/etc/config/adguardhome` 均字节级一致。
 - **发布可靠性**：workflow 的构建产物上传与 Release 附件改为精确匹配当前版本号的文件名，避免 `dist/` 中遗留的旧版本 IPK 被误附到新 Release；`workflow_dispatch` 默认版本同步为 1.0.3，并清理了 1.0.2 的本地产物。
