@@ -1,0 +1,71 @@
+name: build-ipk
+
+on:
+  push:
+    tags: [ 'v*' ]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版本号（不带 v），如 1.0.0"
+        required: true
+        default: "1.0.0"
+      publish:
+        description: "同时创建 Release（tag = v<版本>）"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 确定版本
+        id: ver
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            V="${GITHUB_REF_NAME#v}"
+          else
+            V="${{ github.event.inputs.version }}"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "版本: $V"
+
+      - name: 构建 ipk
+        run: |
+          VERSION="${{ steps.ver.outputs.version }}" RELEASE=1 sh scripts/build-ipk.sh
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: luci-app-adguardhome-ipk
+          path: dist/*
+
+      - name: 发布 Release
+        if: ${{ startsWith(github.ref, 'refs/tags/') || inputs.publish }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v${{ steps.ver.outputs.version }}"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; fi
+          {
+            echo "## luci-app-adguardhome ${TAG}"
+            echo ""
+            echo "- 架构：\`all\`（OpenWrt / ImmortalWrt / iStoreOS 通用）"
+            echo "- 安装 LuCI 仅添加服务菜单；进入页面配置目录并点击「安装」才部署 Docker 容器（Home Assistant 模式）"
+            echo "- 本 Release 由 GitHub Actions 自动构建，产物含 sha256 校验文件"
+            echo ""
+            echo "### 安装"
+            echo '```sh'
+            echo "opkg install luci-app-adguardhome_*_all.ipk"
+            echo '```'
+            echo ""
+            echo "### 使用"
+            echo "LuCI → 服务 → AdGuard Home → 配置目录 → 安装"
+          } > /tmp/notes.md
+          gh release create "$TAG" dist/*.ipk dist/*.sha256 \
+            --title "luci-app-adguardhome ${TAG}" --notes-file /tmp/notes.md \
+            || gh release upload "$TAG" dist/*.ipk dist/*.sha256 --clobber
