@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.0.2
+
+- **修复（会导致断网的缺陷）**：旧版 `prepare_dns()` 把 dnsmasq 挪到 5353 却从未下发 DHCP DNS，客户端只能拿到 IP/网关、拿不到 DNS，表现为「局域网正常、能 ping 通公网 IP、打不开网页」。现在 dnsmasq 永久留在 53，DHCP 自动通告路由器 LAN 地址，改 LAN IP / 换 PPPoE 均无需改 DNS。
+- **新增 DNS 冗余**：dnsmasq 上游改为 `127.0.0.1#<dns_port>`（AdGuard Home）+ `223.5.5.5` / `119.29.29.29` 兜底，配合 `noresolv=1` / `strictorder=1`。停用或卸载 AGH 只会失去过滤，不会断网。
+- **端口单一数据源**：`dns_port` 成为唯一端口来源，每次 `install` / `upgrade` / `reconfigure` 都同步到首次向导、`AdGuardHome.yaml` 的 `dns.port`、`/control/dns_config` 的 `local_ptr_upstreams`、dnsmasq 的 `server=`。旧版只在 yaml 不存在时写一次端口，改端口后不生效；`local_ptr_upstreams` 更是写死 `127.0.0.1:5353`。
+- **YAML 同步顺序修正**：先停容器 → 改 yaml → 启容器 → 再调 API，避免运行中的 AGH 把内存配置写回文件、覆盖新端口。
+- **端口校验**：默认 DNS 端口由 53 改为 5335；UI 与脚本均拒绝 53（dnsmasq）与 5353（IANA mDNS / avahi-daemon），并处理与管理页面端口冲突。
+- **新增** `ptr_upstream_port` 选项：留空/`auto` 自动跟随 dnsmasq 端口（默认 53，PTR 反查正确）；`dns` 强制跟随 `dns_port`；也可填具体端口。
+- **新增** `reconfigure` 时同样刷新 dnsmasq 上游；状态卡片显示当前 DNS 链路端口；脚本新增 `dnsport` 动作。
+- **文档**：README 补充 DNS 架构、端口同步表、旧版升级步骤与验收清单。
+- 旧的 `dist/luci-app-adguardhome_1.0.0-1_all.ipk` 已移除，请一律使用 v1.0.2 及以上 Release 产物。
+
 ## v1.0.1
 
 - 修复：顶层「服务 → AdGuard Home」菜单改为单行 `entry()` 注册，

@@ -3,8 +3,16 @@
 # Install flow mirrors Home Assistant: IPK only installs this script + LuCI;
 # the container is actually pulled and deployed when the page clicks Install.
 #
-# Actions: install / upgrade / rm / start / stop / restart / status / port
-#          refresh  (manually refresh black+white filter subscriptions)
+# Actions: install / upgrade / reconfigure / rm / start / stop / restart /
+#          status / port / dnsport / refresh
+#
+# Port model (v1.0.2):
+#   dnsmasq STAYS on :53 and is the only DNS server advertised by DHCP
+#   (dnsmasq advertises its own LAN address, so a LAN IP change needs no edit).
+#   dnsmasq forwards to AdGuard Home on 127.0.0.1#<dns_port>, with public DNS
+#   as fallback when AGH is down.  <dns_port> comes from UCI and is the single
+#   source of truth: it is re-applied to dnsmasq, AdGuardHome.yaml and the AGH
+#   API on EVERY install / upgrade / reconfigure - not just the first run.
 
 ACTION=${1}
 shift 1
@@ -12,11 +20,69 @@ shift 1
 CONTAINER="adguardhome"
 UCI_CFG="adguardhome"
 
+# 53 is dnsmasq's port, 5353 is IANA mDNS (avahi-daemon on iStoreOS).
+# Neither can be used by AdGuard Home.
+DEFAULT_DNS_PORT="5335"
+FALLBACK_DNS_1="223.5.5.5"
+FALLBACK_DNS_2="119.29.29.29"
+
 uci_get() { uci -q get "${UCI_CFG}.@${UCI_CFG}[0].$1" 2>/dev/null; }
 
 log() { echo "[adguardhome] $*"; }
+# Warnings emitted from functions whose stdout is captured via $(...) MUST go
+# to stderr, otherwise they become part of the returned port value.
+log_err() { echo "[adguardhome] $*" >&2; }
 
-# Pull image, with iStoreEnhance acceleration hint on failure (same as HA)
+# ---- single source of truth for the AdGuard Home DNS listen port ------------
+get_dns_port() {
+    local p
+    p=$(uci_get dns_port)
+    p=${p:-$DEFAULT_DNS_PORT}
+    case "$p" in
+        ''|*[!0-9]*) p=$DEFAULT_DNS_PORT ;;
+    esac
+    if [ "$p" -lt 1 ] || [ "$p" -gt 65535 ] || [ "$p" = "53" ] || [ "$p" = "5353" ]; then
+        log_err "invalid dns_port '$p' (53=dnsmasq, 5353=mDNS); using $DEFAULT_DNS_PORT"
+        p=$DEFAULT_DNS_PORT
+    fi
+    # AGH binds TCP (web UI) and UDP (DNS); sharing a port is unsafe.
+    local webp
+    webp=$(uci_get web_port); webp=${webp:-3000}
+    if [ "$p" = "$webp" ]; then
+        log_err "dns_port conflicts with web_port ($webp)"
+        for cand in 5335 5336 5337 5354; do
+            if [ "$cand" != "$webp" ]; then p=$cand; break; fi
+        done
+        log_err "using fallback dns port $p"
+    fi
+    echo "$p"
+}
+
+# Port used by AdGuard Home for local PTR (reverse) lookups.
+#   empty / auto  -> follow the port dnsmasq actually listens on (normally 53)
+#   dns / follow  -> follow dns_port (explicit user override, may loop)
+#   numeric       -> use it verbatim
+# PTR must NOT point at AGH itself, otherwise reverse queries loop back to it.
+get_ptr_port() {
+    local dnsport="$1" p
+    p=$(uci_get ptr_upstream_port)
+    case "$p" in
+        ''|auto)
+            p=$(uci -q get dhcp.@dnsmasq[0].port 2>/dev/null)
+            p=${p:-53}
+            ;;
+        dns|follow)
+            p="$dnsport"
+            log_err "warn: PTR upstream follows dns_port ($dnsport); local reverse lookups may loop"
+            ;;
+    esac
+    case "$p" in
+        ''|*[!0-9]*) p=53 ;;
+    esac
+    if [ "$p" -lt 1 ] || [ "$p" -gt 65535 ]; then p=53; fi
+    echo "$p"
+}
+
 pull_image() {
     local image="$1"
     log "docker pull ${image}"
@@ -35,66 +101,115 @@ pull_image() {
     return 1
 }
 
-# Give port 53 to AdGuard Home by moving dnsmasq to 5353 (idempotent, backup once)
+# Keep dnsmasq on :53, make AGH the preferred upstream and public DNS the
+# fallback. No DHCP option 6 anywhere: dnsmasq auto-advertises its LAN IP,
+# which is what makes the whole setup survive LAN IP / PPPoE changes.
 prepare_dns() {
-    local dns_port=$(uci_get dns_port); dns_port=${dns_port:-53}
-    [ "$dns_port" = "53" ] || return 0
-    local cur=$(uci -q get dhcp.@dnsmasq[0].port 2>/dev/null)
-    if [ "$cur" = "5353" ]; then
-        log "dnsmasq already on 5353"
-        return 0
+    local dnsport="$1"
+    if [ "$(uci -q get dhcp.@dnsmasq[0].noresolv 2>/dev/null)" != "1" ]; then
+        local bak="/etc/config/dhcp.bak-adguardhome-$(date +%Y%m%d%H%M%S)"
+        cp /etc/config/dhcp "$bak" 2>/dev/null && log "dnsmasq config backup: $bak"
     fi
-    local bak="/etc/config/dhcp.bak-adguardhome-$(date +%Y%m%d%H%M%S)"
-    cp /etc/config/dhcp "$bak" 2>/dev/null && log "dnsmasq config backup: $bak"
-    uci set dhcp.@dnsmasq[0].port="5353"
+    uci -q delete dhcp.@dnsmasq[0].port            # back to the default 53
+    uci -q delete dhcp.lan.dhcp_option             # never hardcode a DNS address
+    uci -q delete dhcp.@dnsmasq[0].server
+    uci add_list dhcp.@dnsmasq[0].server="127.0.0.1#${dnsport}"
+    uci add_list dhcp.@dnsmasq[0].server="$FALLBACK_DNS_1"
+    uci add_list dhcp.@dnsmasq[0].server="$FALLBACK_DNS_2"
+    uci set dhcp.@dnsmasq[0].noresolv='1'
+    uci set dhcp.@dnsmasq[0].strictorder='1'
     uci commit dhcp
     /etc/init.d/dnsmasq restart >/dev/null 2>&1
-    log "dnsmasq moved to 5353, port 53 freed"
+    log "dnsmasq:53 -> 127.0.0.1#${dnsport} (AGH), fallback ${FALLBACK_DNS_1}/${FALLBACK_DNS_2}"
 }
 
-# Post-init configuration of AdGuard Home via its API (Basic Auth).
+# AdGuard Home has no API for its own DNS listen port - it lives in YAML only.
+# Re-apply it on EVERY run so changing the UI field always takes effect.
+# Call while the container is STOPPED: a running AGH serialises its in-memory
+# config back to the file and would silently restore the old port.
+sync_yaml() {
+    local cfgyaml="$1" dnsport="$2" ptrport="$3" interval="$4"
+    [ -f "$cfgyaml" ] || { log "yaml not found, skip sync: $cfgyaml"; return 0; }
+
+    awk -v dp="$dnsport" -v pp="$ptrport" '
+      /^dns:/ { indns=1; inptr=0; print; next }
+      indns && /^[a-z_]+:/ { indns=0; inptr=0 }
+      indns && /^  port:[[:space:]]*[0-9]+[[:space:]]*$/ { sub(/[0-9]+/, dp) }
+      indns && /^  local_ptr_upstreams:/ { inptr=1; print; next }
+      inptr && /^    - / {
+          sub(/127\.0\.0\.1:[0-9]+/, "127.0.0.1:" pp)
+          print; next
+      }
+      inptr { inptr=0 }
+      { print }
+    ' "$cfgyaml" > "${cfgyaml}.agh.tmp" && mv "${cfgyaml}.agh.tmp" "$cfgyaml"
+
+    # EDNS client subnet + 100MB cache (AGH API does not expose these)
+    awk '
+      /^  edns_client_subnet:/ {inb=1; print; next}
+      inb && /^  [a-z]/ {inb=0}
+      inb && /^    enabled:/ && !done {sub(/false/,"true"); done=1} {print}
+    ' "$cfgyaml" > "${cfgyaml}.agh.tmp" && mv "${cfgyaml}.agh.tmp" "$cfgyaml"
+    sed -i 's/^  cache_size:.*/  cache_size: 104857600/' "$cfgyaml" 2>/dev/null
+
+    # Filter update interval (no API in AGH v1.0.0)
+    sed -i "s/^  filters_update_interval:.*/  filters_update_interval: ${interval}/" "$cfgyaml" 2>/dev/null
+
+    log "yaml synced: dns.port=${dnsport}, local_ptr_upstreams=127.0.0.1:${ptrport}"
+}
+
+# Post-init configuration via the AdGuard Home API (Basic Auth).
 # Idempotent: skips subscriptions whose URL is already present.
 configure_agh() {
     local webport="$1" user="$2" pass="$3" interval="$4" conf="$5" dnsport="$6"
-    dnsport=${dnsport:-53}
+    dnsport=${dnsport:-$DEFAULT_DNS_PORT}
+    local ptrport=$(get_ptr_port "$dnsport")
     local api="http://127.0.0.1:${webport}/control"
     local auth="-u ${user}:${pass}"
     local cfgyaml="${conf}/conf/AdGuardHome.yaml"
 
-    # Wait for the web service to listen (root page answers even before first-run wizard)
-    local i=0
-    while [ $i -lt 30 ]; do
-        curl -s --max-time 2 -o /dev/null "http://127.0.0.1:${webport}/" && break
-        i=$((i+1)); sleep 1
-    done
+    wait_web() {
+        local i=0
+        while [ $i -lt 30 ]; do
+            curl -s --max-time 2 -o /dev/null "http://127.0.0.1:${webport}/" && return 0
+            i=$((i+1)); sleep 1
+        done
+        return 1
+    }
 
-    # First-run wizard (v1.0.0 endpoint). Skip if a config file already exists.
+    wait_web || log "warn: web service not ready, continuing"
+
+    # First-run wizard - only when the YAML does not exist yet
     if [ ! -f "$cfgyaml" ]; then
-        log "first-run: initializing AdGuard Home"
+        log "first-run: initializing AdGuard Home on dns port ${dnsport}"
         curl -s --max-time 10 -X POST "${api}/install/configure" \
             -H "Content-Type: application/json" \
             -d "{\"web\":{\"ip\":\"0.0.0.0\",\"port\":${webport}},\"dns\":{\"ip\":\"0.0.0.0\",\"port\":${dnsport}},\"language\":\"zh-cn\",\"username\":\"${user}\",\"password\":\"${pass}\"}" \
             >/dev/null 2>&1
         sleep 3
     else
-        log "existing config detected, skipping first-run wizard"
+        log "existing config detected, re-applying dns_port=${dnsport} to YAML"
+    fi
+
+    # Stop -> patch YAML -> start. This guarantees the new dns.port is what
+    # AGH loads into memory, so later /control/dns_config writes cannot undo it.
+    if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$CONTAINER"; then
+        docker stop "$CONTAINER" >/dev/null 2>&1
+        sleep 1
+        sync_yaml "$cfgyaml" "$dnsport" "$ptrport" "$interval"
+        docker start "$CONTAINER" >/dev/null 2>&1
+        wait_web || log "warn: web service did not come back after restart"
+    else
+        log "warn: container missing, patching YAML only"
+        sync_yaml "$cfgyaml" "$dnsport" "$ptrport" "$interval"
     fi
 
     # --- Upstream DNS: domestic DoH (anti-pollution) + fallback + local PTR ---
+    # local_ptr_upstreams is rebuilt on EVERY run from the same UCI value.
     curl -s --max-time 15 ${auth} -X POST "${api}/dns_config" \
         -H "Content-Type: application/json" \
-        -d '{"upstream_dns":["https://doh.pub/dns-query","https://dns.alidns.com/dns-query"],"fallback_dns":["223.5.5.5","119.29.29.29"],"bootstrap_dns":["223.5.5.5","119.29.29.29"],"local_ptr_upstreams":["127.0.0.1:5353"]}' \
+        -d "{\"upstream_dns\":[\"https://doh.pub/dns-query\",\"https://dns.alidns.com/dns-query\"],\"fallback_dns\":[\"${FALLBACK_DNS_1}\",\"${FALLBACK_DNS_2}\"],\"bootstrap_dns\":[\"${FALLBACK_DNS_1}\",\"${FALLBACK_DNS_2}\"],\"local_ptr_upstreams\":[\"127.0.0.1:${ptrport}\"]}" \
         >/dev/null 2>&1 || log "warn: upstream DNS config failed"
-
-    # EDNS client subnet + 100MB cache must be patched in YAML (v1.0.0 API ignores EDNS)
-    if [ -f "$cfgyaml" ]; then
-        awk '
-          /^  edns_client_subnet:/ {inb=1; print; next}
-          inb && /^  [a-z]/ {inb=0}
-          inb && /^    enabled:/ && !done {sub(/false/,"true"); done=1} {print}
-        ' "$cfgyaml" > "${cfgyaml}.agh.tmp" && mv "${cfgyaml}.agh.tmp" "$cfgyaml"
-        sed -i 's/^  cache_size:.*/  cache_size: 104857600/' "$cfgyaml" 2>/dev/null
-    fi
 
     # --- Filter subscriptions: 3 black + 3 white, all managed/updatable ---
     # Exact URLs (idempotent: remove by URL first, ignore "not found" errors)
@@ -123,22 +238,18 @@ configure_agh() {
     add_filter "$F_WHITEGEN" "AdGuard-Whitelist-General" true
     add_filter "$F_WHITEADB" "AdblockDNS-White" true
 
-    # Update interval written into YAML (v1.0.0 has no config_interval endpoint)
-    [ -f "$cfgyaml" ] && sed -i "s/^  filters_update_interval:.*/  filters_update_interval: ${interval}/" "$cfgyaml" 2>/dev/null
-
     log "configuration applied; refreshing subscriptions (may take ~20s)"
     curl -s --max-time 120 ${auth} -X POST "${api}/filtering/refresh" \
         -H "Content-Type: application/json" -d '{}' >/dev/null 2>&1 || log "warn: initial refresh timed out"
 
-    docker restart "$CONTAINER" >/dev/null 2>&1
-    log "done"
+    log "done: dnsmasq:53 -> AGH:${dnsport}; PTR -> 127.0.0.1:${ptrport}"
 }
 
 do_install() {
     local image=$(uci_get image_name); image=${image:-adguard/adguardhome:latest}
     local config=$(uci_get config_path)
     local webport=$(uci_get web_port); webport=${webport:-3000}
-    local dnsport=$(uci_get dns_port); dnsport=${dnsport:-53}
+    local dnsport=$(get_dns_port)
     local user=$(uci_get admin_user); user=${user:-admin}
     local pass=$(uci_get admin_pass); pass=${pass:-Adg20261201}
     local interval=$(uci_get update_interval); interval=${interval:-24}
@@ -149,11 +260,11 @@ do_install() {
     fi
     mkdir -p "$config/work" "$config/conf" 2>/dev/null
 
-    prepare_dns
+    prepare_dns "$dnsport"
     pull_image "$image" || exit 1
 
     docker rm -f "$CONTAINER" >/dev/null 2>&1
-    log "starting container"
+    log "starting container (dns port ${dnsport})"
     docker run -d --name "$CONTAINER" --restart unless-stopped --network host \
         -v "$config/work:/opt/adguardhome/work" \
         -v "$config/conf:/opt/adguardhome/conf" \
@@ -164,14 +275,16 @@ do_install() {
 }
 
 do_install_from_existing() {
-    # Re-apply configuration to an already-running container (used by upgrade)
+    # Re-apply the current configuration without rebuilding the container.
+    # Port changes must also refresh dnsmasq's upstream, hence prepare_dns here.
     local config=$(uci_get config_path)
     local webport=$(uci_get web_port); webport=${webport:-3000}
+    local dnsport=$(get_dns_port)
     local user=$(uci_get admin_user); user=${user:-admin}
     local pass=$(uci_get admin_pass); pass=${pass:-Adg20261201}
     local interval=$(uci_get update_interval); interval=${interval:-24}
     [ -n "$config" ] || { log "config path empty"; exit 1; }
-    local dnsport=$(uci_get dns_port); dnsport=${dnsport:-53}
+    prepare_dns "$dnsport"
     configure_agh "$webport" "$user" "$pass" "$interval" "$config" "$dnsport"
 }
 
@@ -199,6 +312,9 @@ case "$ACTION" in
         p=$(uci_get web_port); p=${p:-3000}
         echo "$p"
         ;;
+    dnsport)
+        get_dns_port
+        ;;
     refresh)
         r_webport=$(uci_get web_port); r_webport=${r_webport:-3000}
         r_user=$(uci_get admin_user); r_user=${r_user:-admin}
@@ -208,7 +324,7 @@ case "$ACTION" in
             -H "Content-Type: application/json" -d '{}'
         ;;
     *)
-        echo "usage: $0 {install|upgrade|reconfigure|rm|start|stop|restart|status|port|refresh}"
+        echo "usage: $0 {install|upgrade|reconfigure|rm|start|stop|restart|status|port|dnsport|refresh}"
         exit 1
         ;;
 esac

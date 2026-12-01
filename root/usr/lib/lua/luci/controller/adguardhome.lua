@@ -87,9 +87,13 @@ function rpc_status()
     local fstatus = agh_api(webport, user, pass, "/control/filtering/status")
     local black, white = filter_totals(fstatus)
     local interval = uci_val("update_interval", "24")
+    local dnsport  = uci_val("dns_port", "5335")
+    local ptrport  = uci_val("ptr_upstream_port", "auto")
 
     http.write_json({
         ok = true,
+        dns_port = dnsport,
+        ptr_upstream_port = (ptrport == "" and "auto" or ptrport),
         running = (container == "running"),
         container = container,
         started = started,

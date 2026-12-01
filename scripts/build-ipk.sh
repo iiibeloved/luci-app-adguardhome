@@ -2,7 +2,7 @@
 # Build an arch=all ipk without the OpenWrt SDK (OpenWrt-compatible ar/tar format).
 # Same approach as luci-app-menusort so firmware repos can consume it identically.
 set -eu
-VER="${VERSION:-1.0.0}"
+VER="${VERSION:-1.0.2}"
 REL="${RELEASE:-1}"
 OUT="${OUTDIR:-dist}"
 PKG=luci-app-adguardhome

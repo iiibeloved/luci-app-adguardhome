@@ -61,6 +61,7 @@ if web_port == "" then web_port = "3000" end
     <tr><td class="k"><%:黑名单规则%></td><td class="v"><span class="agh-num" id="agh-black">-</span></td></tr>
     <tr><td class="k"><%:白名单规则%></td><td class="v"><span class="agh-num" id="agh-white">-</span></td></tr>
     <tr><td class="k"><%:自动更新间隔%></td><td class="v" id="agh-interval">-</td></tr>
+    <tr><td class="k"><%:DNS 链路%></td><td class="v">dnsmasq:53 &rarr; AGH:<span id="agh-dnsport">-</span> &middot; PTR:<span id="agh-ptrport">-</span></td></tr>
   </table>
   <% end %>
 </div>
@@ -92,6 +93,8 @@ function aghLoad() {
       aghSet('agh-black', d.black_rules);
       aghSet('agh-white', d.white_rules);
       aghSet('agh-interval', d.update_interval_hours + ' <%:小时%>');
+      aghSet('agh-dnsport', d.dns_port || '5335');
+      aghSet('agh-ptrport', d.ptr_upstream_port || 'auto');
     }).catch(function(){});
 }
 

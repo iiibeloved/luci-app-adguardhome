@@ -12,25 +12,72 @@ iStoreOS / OpenWrt LuCI 插件：**Docker 版 AdGuard Home 一站式管理**。
 
 - 「服务 → AdGuard Home」菜单，CBI 配置页（基于 `luci.model.tasks.docker_map`）
 - 页面内一键：**安装 / 升级·应用 / 启动 / 停止 / 重启 / 移除**，带任务日志
-- 服务状态卡片：运行中 / 已安装未运行 / 未安装
+- 服务状态卡片：运行中 / 已安装未运行 / 未安装，实时显示 DNS 链路端口
 - 一键跳转 AdGuard Home 管理页面（自动读取端口）
 - 手动「立即更新黑白名单源」按钮（同步刷新全部订阅源）
 - 实时显示版本、镜像、黑白名单规则数、自动更新间隔
+
+## DNS 架构（v1.0.2 起）
+
+```
+客户端 → DHCP 自动拿到「路由器 LAN IP」:53 = dnsmasq（无 option 6 硬编码）
+         ├─ 首选上游 127.0.0.1:<DNS 监听端口> → AdGuard Home（过滤）
+         └─ AGH 无响应 → 223.5.5.5 / 119.29.29.29（strict-order 兜底）
+AGH     → 公网 DoH（doh.pub / dns.alidns.com）
+PTR     → 127.0.0.1:<PTR 上游端口>（默认跟随 dnsmasq 的 53）
+```
+
+要点：
+
+- **dnsmasq 永远留在 53**，并且不写死任何 DHCP option 6 —— dnsmasq 会把自己的 LAN 地址自动通告给客户端。因此把路由器 LAN 从 `192.168.100.1` 改成 `192.168.6.1`、WAN 换成 PPPoE，DNS 一行都不用改。
+- **AdGuard Home 不再是唯一 DNS 入口**，只是 dnsmasq 的一个上游。停用/卸载容器只会失去过滤，不会断网。
+- 默认 DNS 监听端口 **5335**。**禁止 53**（dnsmasq 占用）和 **5353**（IANA mDNS，iStoreOS 的 avahi-daemon 占用，实测 AGH 绑不上 IPv4 导致过滤失效）。UI 会直接拒绝这两个值，脚本也会兜底。
+- `noresolv=1` 让 dnsmasq 不读 WAN 下发的运营商 DNS，换网不受影响。
+
+### 改端口后哪些地方会自动同步
+
+`DNS 监听端口`（UCI `dns_port`）是**唯一数据源**。无论是首次安装、升级镜像，还是只点「升级/应用」重新应用配置，都会重新写入：
+
+| 位置 | v1.0.1 及以前 | v1.0.2 |
+|---|---|---|
+| UCI `dns_port` | 用户输入 | 用户输入（唯一数据源） |
+| 首次向导 `/control/install/configure` 的 `dns.port` | 写死 53 逻辑 | 使用 `dns_port` |
+| `AdGuardHome.yaml` 的 `dns.port` | **只在 yaml 不存在时写一次，改端口不生效** | 每次「停容器 → 改 yaml → 启容器」强制同步 |
+| `/control/dns_config` 的 `local_ptr_upstreams` | **写死 `127.0.0.1:5353`** | 每次按 `ptr_upstream_port` 重建，yaml 同步写入 |
+| dnsmasq 上游 | 无（只把 dnsmasq 挪到 5353） | 每次重建 `server=127.0.0.1#<dns_port>` + 公共 DNS 兜底 |
+| 状态页 | 不显示 | 显示 `dnsmasq:53 → AGH:<dns_port> · PTR:<ptr_port>` |
+
+> 为什么要先停容器再改 yaml：运行中的 AGH 会把内存配置序列化回 yaml，直接改文件会被它覆盖。v1.0.2 的顺序保证新端口先被 AGH 读进内存，之后的 `/control/dns_config` 写回不会撤销它。
+
+### PTR 上游端口为什么默认不跟随 DNS 监听端口
+
+`local_ptr_upstreams` 是 AGH 处理**局域网反向解析（PTR）**时转发的目标，必须指向知道 DHCP 主机名的 dnsmasq（53）。若指向 AGH 自己的监听端口，PTR 查询会回流到 AGH 形成自查询回环。所以：
+
+- `PTR 反向解析上游端口` **留空 / `auto`**（默认）：自动跟随 dnsmasq 的实际端口（通常 53）。推荐。
+- 填 **`dns`**：强制跟随 `DNS 监听端口`，即把 `local_ptr_upstreams` 写成 `127.0.0.1:<dns_port>`（严格同步，但有回环风险，仅用于特殊调试）。
+- 填具体端口号：按填写值写入。
+
+无论哪种取值，每次安装/升级都会同步到 yaml 和 `/control/dns_config`，不再有写死的 5353。
 
 ## 安装后首次部署
 
 1. 安装 IPK（opkg 或固件内置）。
 2. 打开「服务 → AdGuard Home」。
 3. 在「安装配置」中选择/填写**配置目录**（建议 NVMe 等大容量挂载盘，默认候选目录来自 iStoreOS quickstart 设置）。
-4. 确认镜像、端口（管理 3000 / DNS 53）、账号密码、更新间隔。
+4. 确认镜像、管理端口 3000、DNS 监听端口 5335、账号密码、更新间隔。
 5. 点击「安装」，等待任务完成（若容器已部署，按钮显示为「升级/应用」，用于按当前配置重新部署）。
 
 安装脚本会自动完成：
-- dnsmasq 让出 53（改为 5353，配置备份一次，保留本地 `.lan` 反向解析）
+
+- dnsmasq 保持 53，上游指向 `127.0.0.1#<dns_port>`，附公共 DNS 兜底（首次改动前备份 `/etc/config/dhcp`）
 - `docker run` host 网络挂载 `work`/`conf` 目录，开机自启 `unless-stopped`
-- AdGuard Home v1.0.0 首次向导初始化（DoH 上游 + fallback + EDNS + 100MB 缓存）
+- AdGuard Home 首次向导初始化（DoH 上游 + fallback + 本地 PTR + EDNS + 100MB 缓存）
 - 配置 3 黑名单 + 3 白名单订阅源（GitHub 源走 gh-proxy 加速），自动更新
 - 首次刷新订阅源
+
+### 从 v1.0.0 / v1.0.1 升级
+
+旧版本 `prepare_dns()` 会把 dnsmasq 挪到 5353 却**不下发 DHCP DNS**，客户端会「能 ping 通 IP、打不开网页」。安装 v1.0.2 的 IPK 后**必须点一次「升级/应用」**：脚本会删除 `dhcp.@dnsmasq[0].port`（恢复 53）、清掉旧的 option 6 硬编码、重建上游，并把 AGH 端口同步到 5335。之后客户端重新获取一次 DHCP 租约即可。
 
 ## 依赖
 
@@ -51,9 +98,18 @@ LuCI -> Applications -> luci-app-adguardhome
 也可不依赖 SDK 直接产出 arch=all 的 IPK：
 
 ```sh
-sh scripts/build-ipk.sh
-# 产物：dist/luci-app-adguardhome_1.0.0-1_all.ipk
+VERSION=1.0.2 sh scripts/build-ipk.sh
+# 产物：dist/luci-app-adguardhome_1.0.2-1_all.ipk
 ```
+
+推送 `v1.0.2` tag 后，`.github/workflows/build.yml` 会自动构建并发布 Release。固件仓库若做版本守卫，请把最低版本提到 **1.0.2**，避免旧逻辑被拉进构建。
+
+## 验收清单（刷机 / 换主路由后）
+
+1. 客户端 `ipconfig /renew` 后 DNS = 当前网关 IP（如 `192.168.6.1`），不是空、不是旧地址；
+2. `nslookup doubleclick.net <网关>` 返回 `0.0.0.0`（过滤生效）；
+3. 停掉 AGH 容器后仍能解析新域名并打开网页（兜底生效）；
+4. 修改「DNS 监听端口」并点「升级·应用」后，yaml `dns.port`、`dns_config` 的 `local_ptr_upstreams`、dnsmasq `server=` 三处全部跟着变，且上网正常。
 
 ## 目录结构
 
