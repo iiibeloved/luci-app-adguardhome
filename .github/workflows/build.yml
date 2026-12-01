@@ -8,7 +8,7 @@ on:
       version:
         description: "版本号（不带 v），如 1.0.0"
         required: true
-        default: "1.0.2"
+        default: "1.0.3"
       publish:
         description: "同时创建 Release（tag = v<版本>）"
         type: boolean
@@ -45,14 +45,16 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: luci-app-adguardhome-ipk
-          path: dist/*
+          path: dist/luci-app-adguardhome_${{ steps.ver.outputs.version }}-1_all.ipk*
 
       - name: 发布 Release
         if: ${{ startsWith(github.ref, 'refs/tags/') || inputs.publish }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v${{ steps.ver.outputs.version }}"
+          V="${{ steps.ver.outputs.version }}"
+          TAG="v$V"
+          IPK="dist/luci-app-adguardhome_${V}-1_all.ipk"
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; fi
           {
             echo "## luci-app-adguardhome ${TAG}"
@@ -62,6 +64,8 @@ jobs:
             echo "- 本 Release 由 GitHub Actions 自动构建，产物含 sha256 校验文件"
             echo "- DNS：dnsmasq 保持 53 并自动下发网关地址，AdGuard Home 默认监听 5335（可自定义），公共 DNS 兜底；停用 AGH 不会断网"
             echo "- 自定义 DNS 监听端口每次都会同步到 AdGuardHome.yaml 与 /control/dns_config；禁止使用 53 / 5353"
+            echo "- 页面「DNS 监听端口」下方直接提示：默认 5335，禁止 53 与 5353，避免冲突"
+            echo "- 升级不会覆盖 /etc/config/adguardhome（preinst 备份 + postinst 还原，已实机验证）"
             echo "- 从 v1.0.0 / v1.0.1 升级后，请务必在页面点一次「升级/应用」重建 DNS 配置"
             echo ""
             echo "### 安装"
@@ -72,6 +76,6 @@ jobs:
             echo "### 使用"
             echo "LuCI → 服务 → AdGuard Home → 配置目录 → 安装"
           } > /tmp/notes.md
-          gh release create "$TAG" dist/*.ipk dist/*.sha256 \
+          gh release create "$TAG" "$IPK" "$IPK.sha256" \
             --title "luci-app-adguardhome ${TAG}" --notes-file /tmp/notes.md \
-            || gh release upload "$TAG" dist/*.ipk dist/*.sha256 --clobber
+            || gh release upload "$TAG" "$IPK" "$IPK.sha256" --clobber

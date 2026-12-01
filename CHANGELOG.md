@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.0.3
+
+- **页面提示**：「DNS 监听端口」输入框下方新增与「管理密码」同款 `cbi-value-description` 提示：「默认 5335；请勿使用 53（dnsmasq 占用）和 5353（mDNS/avahi 保留）端口，以免冲突导致断网或过滤失效。」原先较长的架构说明移到「安装配置」小节说明，输入框下方只保留这条简明提示。
+- **修复（升级丢配置，实机 1.0.2 → 1.0.3 升级测试发现）**：opkg 升级会删除「旧包有、新包没有」的 `/etc/config/adguardhome`（日志 `Removing obsolete file`），随后 `postinst` 只重建了默认模板，导致 `config_path`、自定义管理密码与端口丢失。现新增 `preinst`：在 opkg 删除旧文件之前把活动配置备份到 `/tmp/adguardhome.uci.upgrade`；`postinst` 在文件缺失时优先还原备份，仅全新安装才写入 `.default` 模板。实测模拟旧包占用 UCI 的正常升级（1.0.3-1 → 1.0.3-2）与强制降级，`/etc/config/adguardhome` 均字节级一致。
+- **发布可靠性**：workflow 的构建产物上传与 Release 附件改为精确匹配当前版本号的文件名，避免 `dist/` 中遗留的旧版本 IPK 被误附到新 Release；`workflow_dispatch` 默认版本同步为 1.0.3，并清理了 1.0.2 的本地产物。
+- 自检新增「UI 提示文案、三处版本号一致、精确上传」检查。
+- 仅 UI 文案与构建流程变化，DNS 逻辑与 v1.0.2 完全一致；已在实机验证提示渲染、升级不覆盖 UCI、上网与广告过滤正常。
+
 ## v1.0.2
 
 - **修复（会导致断网的缺陷）**：旧版 `prepare_dns()` 把 dnsmasq 挪到 5353 却从未下发 DHCP DNS，客户端只能拿到 IP/网关、拿不到 DNS，表现为「局域网正常、能 ping 通公网 IP、打不开网页」。现在 dnsmasq 永久留在 53，DHCP 自动通告路由器 LAN 地址，改 LAN IP / 换 PPPoE 均无需改 DNS。
@@ -12,7 +20,7 @@
 - **文档**：README 补充 DNS 架构、端口同步表、旧版升级步骤与验收清单。
 - **修复（升级丢配置，实机安装测试发现）**：实测 opkg 升级 / `--force-reinstall` 会覆盖 `/etc/config/adguardhome`，即便声明了 `conffiles` 也同样被覆盖，导致 `config_path` 清空、自定义管理密码被重置，页面点「安装」报 `config path is empty`。现改为：包内只提供 `/etc/config/adguardhome.default` 模板、不再携带活配置；`postinst`（opkg 安装）与 `uci-defaults`（固件首次开机）仅在配置不存在时创建，永不覆盖用户设置。脚本另在 `config_path` 为空时从容器挂载自动推断并写回 UCI，兼容已被旧包覆盖过的设备。
 - 自检新增「包内无活 UCI 文件 / postinst 幂等 / uci-defaults / config_path 恢复」检查。
-- 旧的 `dist/luci-app-adguardhome_1.0.0-1_all.ipk` 已移除，请一律使用 v1.0.2 及以上 Release 产物。
+- 旧的 `dist/luci-app-adguardhome_1.0.0-1_all.ipk` 已移除，请一律使用 v1.0.3 及以上 Release 产物。
 
 ## v1.0.1
 

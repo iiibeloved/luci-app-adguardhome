@@ -141,13 +141,29 @@ check "default template dns_port=5335"  "$(grep -cF "option dns_port '5335'" "$D
 check "uci-defaults guarded creation"  "$(grep -cF 'adguardhome.default' "$UCID")" "1"
 if grep -qF 'control/postinst' "$IPKSH"; then PI_OK=1; else PI_OK=0; fi
 check "build-ipk creates postinst"     "$PI_OK" "1"
-check "postinst never overwrites"      "$(grep -cF '[ -f /etc/config/adguardhome ] ||' "$IPKSH")" "1"
+check "build-ipk creates preinst"      "$(grep -cF 'cat > "$WORK/control/preinst"' "$IPKSH")" "1"
+check "preinst backs up live UCI"      "$(grep -cF 'cp -a /etc/config/adguardhome /tmp/adguardhome.uci.upgrade' "$IPKSH")" "1"
+check "postinst restores the backup"   "$(grep -cF 'cp -a "$BAK" "$UCI"' "$IPKSH")" "1"
+check "fresh install seeds defaults"   "$(grep -cF 'cp /etc/config/adguardhome.default "$UCI"' "$IPKSH")" "1"
+check "postinst only writes if absent" "$(grep -cF '[ ! -f "$UCI" ]' "$IPKSH")" "2"
 mkdir -p "$WORK/fakeconf/conf"
 docker() {
     if [ "$1" = "inspect" ]; then echo "$WORK/fakeconf/conf"; else return 0; fi
 }
 check "config_path recovered from mount" "$(resolve_config_path)" "$WORK/fakeconf"
 check "recovery written back to UCI"     "$(grep -cF "config_path=$WORK/fakeconf" "$UCI_LOG")" "1"
+
+echo "== 6. UI hint + release version consistency =="
+CFG="$SCRIPT_DIR/../root/usr/lib/lua/luci/model/cbi/adguardhome/config.lua"
+MK="$SCRIPT_DIR/../Makefile"
+WF="$SCRIPT_DIR/../.github/workflows/build.yml"
+check "dns_port hint uses cbi description" "$(grep -cF 'o.description = translate("默认 5335；请勿使用 53' "$CFG")" "1"
+check "hint also forbids 5353"            "$(grep -cF '5353（mDNS/avahi 保留）' "$CFG")" "1"
+check "admin_pass hint style preserved"   "$(grep -cF 'o.description = translate("首次安装时写入' "$CFG")" "1"
+check "Makefile version 1.0.3"            "$(grep -cF 'PKG_VERSION:=1.0.3' "$MK")" "1"
+check "build-ipk.sh default 1.0.3"        "$(grep -cF 'VER="${VERSION:-1.0.3}"' "$IPKSH")" "1"
+check "workflow dispatch default 1.0.3"   "$(grep -cF 'default: "1.0.3"' "$WF")" "1"
+check "workflow uploads only built ipk"   "$(grep -cF 'path: dist/luci-app-adguardhome_${{ steps.ver.outputs.version }}-1_all.ipk*' "$WF")" "1"
 
 rm -rf "$WORK" 2>/dev/null || true
 if [ "$FAIL" -eq 0 ]; then

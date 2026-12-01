@@ -19,7 +19,7 @@ s:append(Template("adguardhome/status"))
 
 -- Setup section: parameters are re-applied on every install / upgrade
 s = m:section(TypedSection, "adguardhome", translate("安装配置"),
-    translate("参数在每次「安装 / 升级·应用 / 重新应用」时都会自动同步到 dnsmasq、AdGuardHome.yaml 与 AGH API；修改端口后点一次「升级/应用」即可生效，无需手动改配置文件。"))
+    translate("参数在每次「安装 / 升级·应用 / 重新应用」时都会自动同步到 dnsmasq、AdGuardHome.yaml 与 AGH API；修改端口后点一次「升级/应用」即可生效，无需手动改配置文件。dnsmasq 固定占用 53 并把查询转发给 AdGuard Home，DHCP 始终自动下发当前 LAN 地址，改主路由 IP 无需改 DNS。"))
 s.addremove = false
 s.anonymous = true
 
@@ -51,7 +51,7 @@ o.default = "3000"
 o = s:option(Value, "dns_port", translate("DNS 监听端口") .. "<b>*</b>")
 o.rmempty = false
 o.default = "5335"
-o.description = translate("AdGuard Home 的 DNS 服务端口。dnsmasq 固定占用 53 并把查询转发到此端口，DHCP 始终自动下发当前 LAN 地址，改主路由 IP 无需改 DNS。禁止使用 53（dnsmasq）和 5353（mDNS/avahi）。")
+o.description = translate("默认 5335；请勿使用 53（dnsmasq 占用）和 5353（mDNS/avahi 保留）端口，以免冲突导致断网或过滤失效。")
 o.validate = function(self, value, section)
     local n = tonumber(value)
     if not n or n < 1 or n > 65535 or n ~= math.floor(n) then

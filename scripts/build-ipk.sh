@@ -2,7 +2,7 @@
 # Build an arch=all ipk without the OpenWrt SDK (OpenWrt-compatible ar/tar format).
 # Same approach as luci-app-menusort so firmware repos can consume it identically.
 set -eu
-VER="${VERSION:-1.0.2}"
+VER="${VERSION:-1.0.3}"
 REL="${RELEASE:-1}"
 OUT="${OUTDIR:-dist}"
 PKG=luci-app-adguardhome
@@ -32,13 +32,35 @@ Installed-Size: $SIZE
 Description: LuCI AdGuard Home manager (install-on-page Docker deploy)
 CTRL
 
-# The package does NOT ship /etc/config/adguardhome (only .default).
-# postinst creates it once, and leaves any existing user config untouched.
-# conffiles proved unreliable on iStoreOS opkg: --force-reinstall still
-# overwrote the file even when it was declared as a conffile.
+# The package does NOT ship /etc/config/adguardhome (only .default), because
+# opkg overwrites it on upgrade. But opkg also REMOVES files owned by the old
+# version that are absent from the new one -- so a plain upgrade from
+# v1.0.0/1.0.1/1.0.2 silently deletes the live UCI file. preinst runs before
+# that removal: stash the live config, then postinst puts it back.
+# (conffiles proved unreliable on iStoreOS opkg: --force-reinstall still
+# overwrote the file even when it was declared as a conffile.)
+cat > "$WORK/control/preinst" <<'PREINST'
+#!/bin/sh
+# Runs before opkg removes files owned by the previous version.
+if [ -f /etc/config/adguardhome ]; then
+    cp -a /etc/config/adguardhome /tmp/adguardhome.uci.upgrade
+fi
+exit 0
+PREINST
+chmod 755 "$WORK/control/preinst"
+
 cat > "$WORK/control/postinst" <<'PINST'
 #!/bin/sh
-[ -f /etc/config/adguardhome ] || cp /etc/config/adguardhome.default /etc/config/adguardhome
+UCI=/etc/config/adguardhome
+BAK=/tmp/adguardhome.uci.upgrade
+if [ ! -f "$UCI" ] && [ -f "$BAK" ]; then
+    # opkg removed the old file: put the user's real config back.
+    cp -a "$BAK" "$UCI"
+elif [ ! -f "$UCI" ]; then
+    # Fresh install: seed defaults only once.
+    cp /etc/config/adguardhome.default "$UCI"
+fi
+rm -f "$BAK"
 exit 0
 PINST
 chmod 755 "$WORK/control/postinst"
